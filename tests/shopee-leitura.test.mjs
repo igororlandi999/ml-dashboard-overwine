@@ -143,15 +143,19 @@ describe('textos da Shopee', () => {
     custos: { comissao: 27.98, taxaServico: 11.98, taxaTransacao: 3.6, comissaoAfiliados: 0, cupomVendedor: 0, freteVendedor: 0, reembolsoDevolucao: 0, ajustes: 0, impostos: 0 },
     bancadoPelaShopee: { cupomShopee: 10, descontoShopee: 0, moedas: 0, subsidioFrete: 10.2 },
     devolucoes: { pedidos: 0 }, liquidoCompleto: null,
+    repasses: { lido: true, vendasLiberadas: 1, vendasPendentes: 1, vendasSemInformacao: 1, liquidoConfirmado: 78.12, brutoConfirmado: 99.9, liquidoAReceber: 160.5, pendentesSemValor: 0 },
   };
-  test('financeiro: separa final de provisório, lista taxas, não promete líquido incompleto', () => {
+  test('financeiro: confirmado, a receber e sem informação separados; taxas listadas; nada previsto vira recebido', () => {
     const m = montar(CONTAS, ['alemmar-shopee']);
     const t = m.textoFinanceiroShopee({ 'alemmar-shopee': { metodo: 'escrow_shopee', shopee: f } });
-    assert.match(t, /1 com repasse final \(R\$ 78,12\)/);
-    assert.match(t, /provisório/);
+    assert.match(t, /1 com repasse liberado \(R\$\u00a078,12, confirmado\)/);
+    assert.match(t, /1 a receber \(R\$\u00a0160,50 previstos pela Shopee, ainda n\u00e3o recebidos\)/);
     assert.match(t, /1 ainda sem repasse/);
-    assert.match(t, /comissão R\$ 27,98/);
-    assert.match(t, /Líquido do período indisponível/);
+    assert.match(t, /comiss\u00e3o R\$\u00a027,98/);
+    assert.match(t, /L\u00edquido do per\u00edodo indispon\u00edvel/);
+    const nunca = m.textoFinanceiroShopee({ 'alemmar-shopee': { shopee: { ...f, repasses: { lido: false } } } });
+    assert.match(nunca, /ainda n\u00e3o foram lidos/);
+    assert.doesNotMatch(nunca, /160/);
     assert.equal(m.textoFinanceiroShopee({ 'overwine-ml': { metodo: 'estimado_taxas_da_conta' } }), '');
   });
   test('saúde: autorização perdida vira alerta', () => {
@@ -170,5 +174,45 @@ describe('o que não muda', () => {
     assert.match(extrairFuncao('enrichOrderDetail'), /pedidoShopee\(order\)/);
     const shopee = html.split('\n').filter(l => /shopee/i.test(l)).join('\n');
     assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(shopee));
+  });
+});
+
+describe('ranking de produtos da Shopee a partir dos pedidos', () => {
+  const montarRanking = (pedidos, emMemoria = true) => new Function('allOrders', 'emMemoria', [
+    'function pedidosEmMemoria() { return emMemoria; }',
+    "function brtStartOfDay(d) { return new Date(d + 'T00:00:00-03:00'); }",
+    "function brtEndOfDay(d) { return new Date(d + 'T23:59:59.999-03:00'); }",
+    'function dentroDoPeriodo(iso, ini, fim) { const t = new Date(iso); return t >= ini && t <= fim; }',
+    extrairFuncao('contaComoVendaAmazon'), extrairFuncao('contaComoVenda'), extrairFuncao('pedidoShopee'),
+    extrairFuncao('rankingProdutosShopee'),
+    'return rankingProdutosShopee;',
+  ].join('\n'))(pedidos, emMemoria);
+  const it = (sku, id, var_, qtd, preco, titulo = 'Vinho ' + sku) => ({ quantity: qtd, unit_price: preco, item: { id, title: titulo, seller_sku: sku, variation_id: var_ } });
+  const ped = (id, status, dia, itens, canal = 'shopee') => ({ id, status, canal, date_created: dia + 'T12:00:00-03:00', order_items: itens });
+  const PEDS = [
+    ped('S1', 'shopee:completed', '2026-12-02', [it('21004', '100', null, 2, 99.9), it('21003', '200', '7', 1, 189.9)]),
+    ped('S2', 'shopee:shipped', '2026-12-03', [it('21004', '100', null, 1, 89.9, 'Vinho Arcos 750ml (promo)')]),
+    ped('S3', 'shopee:cancelled', '2026-12-04', [it('21004', '100', null, 5, 99.9)]),
+    ped('S4', 'shopee:unpaid', '2026-12-04', [it('21003', '200', '7', 3, 189.9)]),
+    ped('S5', 'shopee:completed', '2026-12-05', [{ quantity: 1, unit_price: null, item: { id: '300', title: 'Sem SKU', seller_sku: null, variation_id: '9' } }]),
+    ped('S6', 'shopee:completed', '2026-11-20', [it('21004', '100', null, 4, 99.9)]),
+    ped(77, 'paid', '2026-12-02', [it('21004', 'MLB1', null, 9, 100)], 'ml'),
+  ];
+  test('so vendas da Shopee no periodo; receita = preco x quantidade por item; SKU agrupa', () => {
+    const r = montarRanking(PEDS)('2026-12-01', '2026-12-31');
+    assert.equal(r.disponivel, true);
+    const por = Object.fromEntries(r.linhas.map(l => [l.chave, l]));
+    assert.deepEqual(Object.keys(por).sort(), ['item:300|9', 'sku:21003', 'sku:21004']);
+    assert.equal(por['sku:21004'].unidades, 3);
+    assert.equal(por['sku:21004'].pedidos, 2);
+    assert.equal(por['sku:21004'].receita, Math.round((2 * 99.9 + 89.9) * 100) / 100);
+    assert.equal(por['sku:21003'].unidades, 1);
+    // Item sem preco: conta unidade, fica fora da receita e declara.
+    assert.equal(por['item:300|9'].receita, 0);
+    assert.equal(por['item:300|9'].semPreco, 1);
+    assert.equal(por['item:300|9'].precoMedio, null);
+  });
+  test('sem historico em memoria: indisponivel, nunca lista vazia como "sem vendas"', () => {
+    assert.deepEqual(montarRanking(PEDS, false)('2026-12-01', '2026-12-31'), { disponivel: false, motivo: 'aguarda_historico', linhas: [] });
   });
 });

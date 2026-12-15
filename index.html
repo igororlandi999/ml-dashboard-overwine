@@ -9212,9 +9212,79 @@
       canvas.addEventListener('mouseleave', () => draw(null));
     }
 
+    /**
+     * SHOPEE — ranking de produtos a partir dos PEDIDOS, sem catalogo.
+     *
+     * O detalhe do pedido da Shopee traz, por item: item_id, model_id
+     * (variacao), nome do item e da variacao, SKU (model_sku, senao item_sku),
+     * quantidade e preco unitario com o desconto do vendedor. Isso basta para
+     * ranquear produtos vendidos no periodo, sem estoque nem status de anuncio.
+     *
+     * Regras (as mesmas do ranking do backend, product-ranking.service):
+     *  - venda = contaComoVenda (lista de permissao da Shopee);
+     *  - receita do produto = preco unitario x quantidade de CADA item (nao o
+     *    total do pedido): frete e cupons nao pertencem a produto nenhum, entao
+     *    a soma do ranking pode ser menor que o faturamento do periodo;
+     *  - agrupamento: SKU do vendedor; sem SKU, item + variacao da Shopee;
+     *  - item sem preco unitario conta nas unidades e fica fora da receita, e a
+     *    linha declara isso (nunca vira R$ 0).
+     * So pedidos da Shopee entram: com outros canais na selecao, o ranking
+     * desses canais continua vindo do catalogo deles.
+     */
+    function rankingProdutosShopee(fromYmd, toYmd) {
+      if (!pedidosEmMemoria()) return { disponivel: false, motivo: 'aguarda_historico', linhas: [] };
+      const ini = brtStartOfDay(fromYmd), fim = brtEndOfDay(toYmd);
+      const grupos = new Map();
+      allOrders.forEach(o => {
+        if (!pedidoShopee(o) || !contaComoVenda(o.status) || !dentroDoPeriodo(o.date_created, ini, fim)) return;
+        (o.order_items || []).forEach(oi => {
+          const it = (oi && oi.item) || {};
+          const sku = it.seller_sku ? String(it.seller_sku) : null;
+          const chave = sku ? 'sku:' + sku : 'item:' + (it.id || '?') + '|' + (it.variation_id || '');
+          let g = grupos.get(chave);
+          if (!g) { g = { chave, sku, titulo: it.title || ('Item ' + (it.id || '?')), unidades: 0, receita: 0, pedidos: new Set(), semPreco: 0, receitaPorTitulo: {} }; grupos.set(chave, g); }
+          const q = (oi && oi.quantity != null) ? Number(oi.quantity) : 1;
+          g.unidades += q;
+          g.pedidos.add(String(o.id));
+          if (typeof oi.unit_price === 'number' && Number.isFinite(oi.unit_price)) {
+            const r = oi.unit_price * q;
+            g.receita += r;
+            const t = it.title || g.titulo;
+            g.receitaPorTitulo[t] = (g.receitaPorTitulo[t] || 0) + r;
+          } else g.semPreco += q;
+        });
+      });
+      const linhas = [...grupos.values()].map(g => {
+        // Nome: o titulo que mais fatura no grupo (mesma regra do backend).
+        const tit = Object.keys(g.receitaPorTitulo).sort((a, b) => g.receitaPorTitulo[b] - g.receitaPorTitulo[a])[0] || g.titulo;
+        return { chave: g.chave, sku: g.sku, titulo: tit, unidades: g.unidades, pedidos: g.pedidos.size,
+          receita: Math.round(g.receita * 100) / 100, semPreco: g.semPreco,
+          precoMedio: (g.unidades - g.semPreco) > 0 ? g.receita / (g.unidades - g.semPreco) : null };
+      });
+      return { disponivel: true, motivo: null, linhas };
+    }
+    let _shopeeHistPedido = false;
+    const _shopeeRedesenhar = new Set();
+    /** Shopee sozinha: o ranking precisa do historico de pedidos; pede UMA vez e redesenha todos que esperavam. */
+    function _garantirHistoricoShopee(redesenhar) {
+      if (pedidosEmMemoria() || typeof garantirPedidosCarregados !== 'function') return;
+      _shopeeRedesenhar.add(redesenhar);
+      if (_shopeeHistPedido) return;
+      _shopeeHistPedido = true;
+      garantirPedidosCarregados()
+        .then(() => { const fs = [..._shopeeRedesenhar]; _shopeeRedesenhar.clear(); fs.forEach(f => { try { f(); } catch (e) { } }); })
+        .catch(() => { _shopeeHistPedido = false; });
+    }
+    /** Nome de tela da linha: titulo; com titulos repetidos entre linhas, o SKU desambigua. */
+    function _nomeLinhaShopee(d, linhas) {
+      const rep = linhas.filter(x => x.titulo === d.titulo).length > 1;
+      return rep ? d.titulo + ' \u00b7 ' + (d.sku ? 'SKU ' + d.sku : d.chave.replace(/^item:/, 'item ')) : d.titulo;
+    }
+
     function renderChartReceitaProduto() {
       const el = document.getElementById('chart-receita-produto');
       document.getElementById('receita-meta').textContent = gdrGet().label;
+      if (typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao()) return renderReceitaProdutoShopee(el);
 
       const dados = [...periodoData]
         .filter(d => d.receita > 0)
@@ -9250,6 +9320,39 @@
         </div>
       </div>`;
       }).join('');
+    }
+
+    function renderReceitaProdutoShopee(el) {
+      const g = gdrGet();
+      const r = rankingProdutosShopee(g.from, g.toEfetivo);
+      if (!r.disponivel) {
+        el.innerHTML = '<div class="empty-state"><p>Carregando receita por produto...</p></div>';
+        _garantirHistoricoShopee(renderChartReceitaProduto);
+        return;
+      }
+      const dados = r.linhas.filter(d => d.receita > 0).sort((a, b) => b.receita - a.receita).slice(0, 8);
+      if (!dados.length) { el.innerHTML = '<div class="empty-state"><p>Sem vendas no periodo</p></div>'; return; }
+      const maxV = dados[0].receita;
+      const total = r.linhas.reduce((s, d) => s + d.receita, 0);
+      el.innerHTML = dados.map(d => {
+        const pct = Math.round(d.receita / total * 100);
+        const barPct = Math.round(d.receita / maxV * 100);
+        const nome = _nomeLinhaShopee(d, r.linhas).replace(/Vinho Tinto Portugu[eê]s |Kit Com /gi, '').slice(0, 56);
+        return `
+      <div style="margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px">
+          <span style="font-size:12px;font-weight:500;color:var(--cream);flex:1;min-width:0;padding-right:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
+                title="${escHtml(d.titulo + (d.sku ? ' \u00b7 SKU ' + d.sku : ''))}">${escHtml(nome)}</span>
+          <span style="font-size:12px;color:var(--gold-light);font-family:var(--font-display);white-space:nowrap">
+            R$\u00a0${d.receita.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            <span style="font-size:10px;color:var(--muted)">${pct}%</span>
+          </span>
+        </div>
+        <div style="height:4px;background:var(--surface3)">
+          <div style="height:100%;width:${barPct}%;background:linear-gradient(90deg,var(--wine-light),var(--gold));transition:width 0.8s ease"></div>
+        </div>
+      </div>`;
+      }).join('') + '<div style="font-size:11px;color:var(--muted);margin-top:6px">Pre\u00e7o x quantidade de cada item vendido na Shopee; frete e cupons ficam fora.</div>';
     }
 
     function renderCardReputacao() {
@@ -9603,6 +9706,27 @@
           };
           pinta('kpi-tarifa-ml', 'kpi-tarifa-ml-pct', (c.comissao || 0) + (c.taxaServico || 0) + (c.taxaTransacao || 0) + (c.comissaoAfiliados || 0), 'Comiss\u00e3o, taxa de servi\u00e7o, transa\u00e7\u00e3o e afiliados');
           pinta('kpi-tarifa-env', 'kpi-tarifa-env-pct', c.freteVendedor || 0, 'Frete que ficou com o vendedor');
+          // Liquido em tres partes que nunca se somam: CONFIRMADO (repasse
+          // liberado pela Shopee) e o valor do card; A RECEBER (estimativa
+          // oficial da Shopee) e SEM INFORMACAO ficam no subtitulo. Com todas
+          // as vendas liberadas o card volta a ser o liquido do periodo.
+          const rp = f.repasses || {};
+          const vL = document.getElementById('kpi-liq'), tL = document.getElementById('kpi-liq-pct'), rL = document.getElementById('kpi-liq-rotulo');
+          if (!rp.lido) {
+            if (vL) vL.innerHTML = htmlIndisponivel('repasses da Shopee ainda n\u00e3o lidos');
+            if (tL) tL.textContent = 'aguardando repasses da Shopee';
+          } else if (f.liquidoCompleto !== null) {
+            if (rL) rL.textContent = 'Receita L\u00edquida Shopee';
+            if (vL) { vL.textContent = fmt(f.liquidoCompleto); vL.title = 'Todas as vendas do per\u00edodo com repasse liberado pela Shopee'; }
+            if (tL) tL.textContent = pct(f.liquidoCompleto, _base) + ' do bruto \u00b7 repasse liberado';
+          } else {
+            if (rL) rL.textContent = 'L\u00edquido Confirmado Shopee';
+            if (vL) { vL.textContent = fmt(rp.liquidoConfirmado || 0); vL.title = 'Repasse j\u00e1 liberado pela Shopee para ' + rp.vendasLiberadas + ' venda(s) do per\u00edodo. N\u00e3o inclui o que est\u00e1 a receber.'; }
+            const partes = [rp.vendasLiberadas + ' liberada' + (rp.vendasLiberadas === 1 ? '' : 's')];
+            if (rp.vendasPendentes) partes.push('+ ' + fmt(rp.liquidoAReceber || 0) + ' a receber (previsto pela Shopee' + (rp.pendentesSemValor ? ', ' + rp.pendentesSemValor + ' sem valor' : '') + ')');
+            if (rp.vendasSemInformacao) partes.push(rp.vendasSemInformacao + ' sem repasse informado');
+            if (tL) tL.textContent = partes.join(' \u00b7 ');
+          }
         }
         // A ressalva inteira, por extenso, logo abaixo dos cards.
         const _avisoFin = document.getElementById('kpi-ressalva-financeiro');
@@ -9806,10 +9930,14 @@
         const p = f.pedidos || {};
         let t = '<b>' + escHtml(contaNome(id)) + ': repasse da Shopee por pedido.</b> ';
         if (!p.vendas) { out.push(t + 'Nenhuma venda no per\u00edodo.'); return; }
-        t += p.vendas + ' venda' + (p.vendas === 1 ? '' : 's') + ': ' + p.escrowFinal + ' com repasse final (' + fmt(f.liquidoFinal) + ')';
-        if (p.escrowProvisorio) t += ', ' + p.escrowProvisorio + ' com repasse provis\u00f3rio (' + fmt(f.liquidoProvisorio) + ', pode mudar at\u00e9 a conclus\u00e3o)';
-        if (p.semEscrow) t += ', ' + p.semEscrow + ' ainda sem repasse informado';
-        t += '.';
+        const rp = f.repasses || {};
+        if (!rp.lido) t += 'Os repasses (liberado e a receber) ainda n\u00e3o foram lidos da Shopee.';
+        else {
+          t += p.vendas + ' venda' + (p.vendas === 1 ? '' : 's') + ': ' + rp.vendasLiberadas + ' com repasse liberado (' + fmt(rp.liquidoConfirmado) + ', confirmado)';
+          if (rp.vendasPendentes) t += ', ' + rp.vendasPendentes + ' a receber (' + fmt(rp.liquidoAReceber) + ' previstos pela Shopee, ainda n\u00e3o recebidos' + (rp.pendentesSemValor ? '; ' + rp.pendentesSemValor + ' sem valor informado' : '') + ')';
+          if (rp.vendasSemInformacao) t += ', ' + rp.vendasSemInformacao + ' ainda sem repasse informado';
+          t += '.';
+        }
         const c = f.custos || {};
         const taxas = (c.comissao || 0) + (c.taxaServico || 0) + (c.taxaTransacao || 0);
         t += ' Nas vendas com repasse: comiss\u00e3o ' + fmt(c.comissao) + ', taxa de servi\u00e7o ' + fmt(c.taxaServico) + ', taxa de transa\u00e7\u00e3o ' + fmt(c.taxaTransacao) + ' (total ' + fmt(taxas) + ')';
@@ -9823,7 +9951,7 @@
         const b = f.bancadoPelaShopee || {};
         const banc = (b.cupomShopee || 0) + (b.descontoShopee || 0) + (b.moedas || 0);
         if (banc) t += ' Bancado pela Shopee (n\u00e3o sai do vendedor): ' + fmt(banc) + ' em cupons, descontos e moedas.';
-        if (f.liquidoCompleto === null) t += ' L\u00edquido do per\u00edodo indispon\u00edvel at\u00e9 todas as vendas terem repasse final.';
+        if (f.liquidoCompleto === null) t += ' L\u00edquido do per\u00edodo indispon\u00edvel at\u00e9 todas as vendas terem repasse liberado pela Shopee.';
         out.push(t);
       });
       return out.join('<br>');
@@ -10052,6 +10180,7 @@
     }
 
     function renderTopVendasSidebar() {
+      if (typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao()) return renderTopVendasSidebarShopee();
       const sorted = [...allItems].filter(i => i.status === 'active')
         .sort((a, b) => (b.sold_quantity || 0) - (a.sold_quantity || 0)).slice(0, 5);
       const max = sorted[0]?.sold_quantity || 1;
@@ -10069,7 +10198,62 @@
     </div>`).join('');
     }
 
+    /** Texto do subtitulo do Ranking: o do HTML, ou o da Shopee (periodo, a partir dos pedidos). */
+    function _metaTopVendas(texto) {
+      const m = document.querySelector('#tab-topvendas .card-meta');
+      if (!m) return;
+      if (m.dataset.original === undefined) m.dataset.original = m.textContent;
+      m.textContent = texto === null ? m.dataset.original : texto;
+    }
+    function renderTopVendasSidebarShopee() {
+      const el = document.getElementById('top-vendas-list');
+      const g = gdrGet();
+      const r = rankingProdutosShopee(g.from, g.toEfetivo);
+      if (!r.disponivel) { el.innerHTML = '<div class="empty-state"><p>Carregando...</p></div>'; _garantirHistoricoShopee(renderTopVendasSidebar); return; }
+      const top = r.linhas.sort((a, b) => b.unidades - a.unidades || b.receita - a.receita).slice(0, 5);
+      if (!top.length) { el.innerHTML = '<div class="empty-state"><p>Sem vendas no periodo</p></div>'; return; }
+      const max = top[0].unidades || 1;
+      el.innerHTML = top.map((d, idx) => `
+    <div class="top-item">
+      <div class="top-rank">${idx + 1}</div>
+      <div class="top-info">
+        <div class="top-name">${escHtml(d.titulo)}</div>
+        <div class="top-bar-wrap"><div class="top-bar-fill" style="width:${(d.unidades / max * 100)}%"></div></div>
+        <div class="top-meta">${d.unidades.toLocaleString('pt-BR')} vendidas no per\u00edodo${d.sku ? ' \u00b7 SKU ' + escHtml(d.sku) : ''}</div>
+      </div>
+      <div class="top-price">${d.precoMedio === null ? MOD_PLACEHOLDER : 'R$\u00a0' + fmtPrice(d.precoMedio)}</div>
+    </div>`).join('');
+    }
+    function renderTopVendasShopee() {
+      const g = gdrGet();
+      _metaTopVendas('Shopee: produtos vendidos em ' + g.label + ', por quantidade (a partir dos pedidos)');
+      const tb = document.getElementById('topvendas-table');
+      const r = rankingProdutosShopee(g.from, g.toEfetivo);
+      if (!r.disponivel) { tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><p>Carregando pedidos...</p></div></td></tr>'; _garantirHistoricoShopee(renderTopVendas); return; }
+      const linhas = r.linhas.sort((a, b) => b.unidades - a.unidades || b.receita - a.receita);
+      if (!linhas.length) { tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><p>Sem vendas no periodo</p></div></td></tr>'; return; }
+      const nInt = 'Cat\u00e1logo e estoque da Shopee ainda n\u00e3o integrados';
+      tb.innerHTML = linhas.map((d, idx) => `
+    <tr>
+      <td style="color:var(--wine-light);font-family:var(--font-display);font-size:18px">${idx + 1}</td>
+      <td><span class="item-title">${escHtml(d.titulo)}</span><div class="item-sku">${d.sku ? 'SKU ' + escHtml(d.sku) : escHtml(d.chave.replace(/^item:/, 'item '))}</div></td>
+      <td><span class="price" title="Pre\u00e7o m\u00e9dio de venda no per\u00edodo">${d.precoMedio === null ? MOD_PLACEHOLDER : 'R$\u00a0' + fmtPrice(d.precoMedio)}</span></td>
+      <td style="color:var(--gold)" title="${d.pedidos} pedido${d.pedidos === 1 ? '' : 's'}${d.semPreco ? ' \u00b7 ' + d.semPreco + ' unidade(s) sem pre\u00e7o informado' : ''}">${d.unidades.toLocaleString('pt-BR')}</td>
+      <td title="${nInt}">${MOD_PLACEHOLDER}</td>
+      <td><span class="badge paused" title="${nInt}">Shopee</span></td>
+    </tr>`).join('');
+    }
+
     function renderTopVendas() {
+      if (typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao()) return renderTopVendasShopee();
+      if (typeof _metaTopVendas === 'function') {
+        _metaTopVendas(null);
+        // Com a Shopee junto: o ranking e do catalogo (ML/Amazon); a Shopee aparece sozinha no seletor.
+        if (typeof selecaoTemShopee === 'function' && selecaoTemShopee()) {
+          const m = document.querySelector('#tab-topvendas .card-meta');
+          if (m) m.textContent = m.dataset.original + ' \u00b7 sem a Shopee (escolha a Shopee no seletor para ver o ranking dela)';
+        }
+      }
       const sorted = [...allItems].sort((a, b) => (b.sold_quantity || 0) - (a.sold_quantity || 0));
       document.getElementById('topvendas-table').innerHTML = sorted.map((item, idx) => `
     <tr onclick="openDetail('${item.id}')">
@@ -16328,6 +16512,7 @@
       // a venda Amazon com seguranca; a Gestao pede o historico e e recalculada
       // quando ele chega (garantirPedidosCarregados -> recalcularGestaoComHistorico).
       if (tab === 'estoque' && selecaoTemAmazon() && !pedidosEmMemoria()) comHistorico('Gestao de Estoque', renderEstoque);
+      if (tab === 'topvendas' && soShopeeNaSelecao() && !pedidosEmMemoria()) comHistorico('Top Vendas', renderTopVendas);
 
       // Sem dependencia do historico bruto.
       if (tab === 'tipoanuncio') renderTipoAnuncio();
