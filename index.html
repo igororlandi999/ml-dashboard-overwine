@@ -5562,7 +5562,34 @@
     // pedidos ja vem liquido do estorno (decisao do proprietario, 18/08/2026).
     // ══════════════════════════════════════
     function contaComoVenda(status) {
-      return status === 'paid' || status === 'partially_refunded' || contaComoVendaAmazon(status);
+      // Shopee: lista de permissao propria (ver contaComoVendaShopee logo abaixo), inline
+      // para a funcao continuar autocontida.
+      return status === 'paid' || status === 'partially_refunded' || contaComoVendaAmazon(status)
+        || (typeof status === 'string' && /^shopee:(ready_to_ship|processed|retry_ship|shipped|to_confirm_receive|completed|to_return)$/.test(status));
+    }
+
+    // SHOPEE — LISTA DE PERMISSAO propria (espelho de STATUS_VENDA_SHOPEE em
+    // src/lib/status-venda.ts do backend). Entram so os pedidos pagos: a
+    // enviar, processado, reenvio, enviado, entregue a confirmar, concluido e
+    // em devolucao (o reembolso aparece no repasse, nao apaga a venda). Ficam
+    // fora nao pago, pendente, cancelamento solicitado, cancelado e qualquer
+    // status desconhecido. Os pedidos chegam com status `shopee:*`.
+    const STATUS_VENDA_SHOPEE = new Set(['shopee:ready_to_ship', 'shopee:processed', 'shopee:retry_ship', 'shopee:shipped',
+      'shopee:to_confirm_receive', 'shopee:completed', 'shopee:to_return']);
+    function contaComoVendaShopee(status) { return typeof status === 'string' && STATUS_VENDA_SHOPEE.has(status); }
+    const ROTULO_STATUS_SHOPEE = {
+      'shopee:unpaid': 'Aguardando pagamento', 'shopee:pending': 'Pendente', 'shopee:ready_to_ship': 'A enviar',
+      'shopee:processed': 'Processado', 'shopee:retry_ship': 'Reenvio', 'shopee:shipped': 'Enviado',
+      'shopee:to_confirm_receive': 'Entregue (a confirmar)', 'shopee:completed': 'Conclu\u00eddo', 'shopee:to_return': 'Em devolu\u00e7\u00e3o',
+      'shopee:in_cancel': 'Cancelamento solicitado', 'shopee:cancelled': 'Cancelado', 'shopee:desconhecido': 'Status n\u00e3o informado',
+    };
+    function pedidoShopee(o) { return !!o && (o.canal === 'shopee' || String(o.status || '').indexOf('shopee:') === 0); }
+    /** Pedido de marketplace que nao e o Mercado Livre (Amazon ou Shopee): sem proxy, sem envio do ML. */
+    function pedidoForaDoML(o) { return pedidoAmazon(o) || pedidoShopee(o); }
+    function badgeStatusShopee(s) {
+      const rot = ROTULO_STATUS_SHOPEE[s] || String(s || '-').replace('shopee:', '');
+      const cls = contaComoVendaShopee(s) ? 'active' : s === 'shopee:cancelled' ? 'closed' : 'paused';
+      return `<span class="badge ${cls}" title="Status da Shopee">${escHtml(rot)}</span>`;
     }
 
     // AMAZON — regra de EXCLUSAO (espelho de contaComoVendaAmazon em
@@ -5600,12 +5627,12 @@
     function pedidoForaDaVenda(o) { return !pedidoPago(o); }
     /** Filtro "Pagos"/"Cancelados" das tabelas: para a Amazon, pelos auxiliares; para o ML, igualdade como antes. */
     function filtroStatusPedido(o, f) {
-      if (!pedidoAmazon(o)) return o.status === f;
+      if (!(pedidoAmazon(o) || (typeof pedidoShopee === 'function' && pedidoShopee(o)))) return o.status === f;
       if (f === 'paid') return pedidoPago(o);
       if (f === 'cancelled') return pedidoCancelado(o);
       return o.status === f;
     }
-    function pedidoCancelado(o) { return pedidoAmazon(o) ? o.status === 'amazon:cancelled' : o.status === 'cancelled'; }
+    function pedidoCancelado(o) { if (typeof pedidoShopee === 'function' && pedidoShopee(o)) return o.status === 'shopee:cancelled'; return pedidoAmazon(o) ? o.status === 'amazon:cancelled' : o.status === 'cancelled'; }
     function badgeStatusAmazon(s) {
       const rot = ROTULO_STATUS_AMAZON[s] || String(s || '-').replace('amazon:', '');
       // Exibicao inalterada: pendente e desconhecido continuam com o selo de antes, mesmo contando como venda.
@@ -5869,7 +5896,8 @@
       const id = oi && oi.item ? oi.item.id : null;
       const idx = indiceItemSku();
       const vs = oi && oi.item ? oi.item.seller_sku : null;
-      if (vs && pedidoAmazon(o) && o.conta) {
+      // Shopee: mesma regra da Amazon (o item_id da Shopee nao existe no catalogo).
+      if (vs && (pedidoAmazon(o) || (typeof pedidoShopee === 'function' && pedidoShopee(o))) && o.conta) {
         const sku = idx.vend.get(empresaDaConta(o.conta) + '|' + vs);
         if (sku !== undefined) return sku;
       }
@@ -6296,7 +6324,7 @@
       if (c) return empresaNome(c.empresaRotulo);
       return id === CONTA_LEGADA ? 'Overwine' : String(id || '');
     }
-    function canalCurto(c) { return !c ? '' : c.canal === 'ml' ? 'ML' : c.canal === 'amazon' ? 'Amazon' : (c.canalRotulo || c.canal); }
+    function canalCurto(c) { return !c ? '' : c.canal === 'ml' ? 'ML' : c.canal === 'amazon' ? 'Amazon' : c.canal === 'shopee' ? 'Shopee' : (c.canalRotulo || c.canal); }
     /**
      * Nome de TELA da conta. So texto: nunca e chave. Canal fora do ML sempre
      * aparece ("Overwine Amazon"); o ML ganha " ML" quando a selecao mistura
@@ -6348,10 +6376,23 @@
      * Contas para as consultas que so existem POR CONTA (proxy do Mercado
      * Livre). `null` = a Overwine sozinha, sem parametro — a chamada de sempre.
      */
-    function contasParaProxy() { return selecaoLegada() ? [null] : SELECAO.filter(id => !contaEhAmazon(id)); }
+    function contasParaProxy() { return selecaoLegada() ? [null] : SELECAO.filter(id => { const c = contaInfo(id); return !(c && c.canal !== 'ml'); }); }
     function contaEhAmazon(id) { const c = contaInfo(id); return !!c && c.canal === 'amazon'; }
-    function selecaoTemMercadoLivre() { return selecaoLegada() || SELECAO.some(id => !contaEhAmazon(id)); }
+    function contaEhShopee(id) { const c = contaInfo(id); return !!c && c.canal === 'shopee'; }
+    /** Conta de marketplace que nao e o Mercado Livre (Amazon, Shopee): nunca vai ao proxy do ML. */
+    function contaForaDoML(id) { const c = contaInfo(id); return !!c && c.canal !== 'ml'; }
+    function selecaoTemMercadoLivre() { return selecaoLegada() || SELECAO.some(id => { const c = contaInfo(id); return !(c && c.canal !== 'ml'); }); }
     function selecaoTemAmazon() { return !selecaoLegada() && SELECAO.some(contaEhAmazon); }
+    function selecaoTemShopee() { return !selecaoLegada() && SELECAO.some(contaEhShopee); }
+    /** A selecao e SO Shopee (uma ou mais contas, nenhuma de outro canal)? */
+    function soShopeeNaSelecao() { return !selecaoLegada() && SELECAO.length > 0 && SELECAO.every(contaEhShopee); }
+    /** Nomes dos marketplaces fora do ML presentes na selecao ("Amazon", "Shopee"). */
+    function canaisForaDoMLDaSelecao() {
+      if (selecaoLegada()) return [];
+      const out = [];
+      SELECAO.forEach(id => { const c = contaInfo(id); if (c && c.canal !== 'ml') { const n = canalCurto(c); if (out.indexOf(n) === -1) out.push(n); } });
+      return out;
+    }
 
     /** O vendedor e de uma conta da selecao? So a Overwine tem o id aqui; as demais se reconhecem pelos anuncios. */
     function ehVendedorDaSelecao(sellerId) {
@@ -6571,7 +6612,8 @@
     function aplicarRotulosPorCanal() {
       if (typeof document === 'undefined') return;
       const temML = selecaoTemMercadoLivre(), temAmz = selecaoTemAmazon();
-      const suf = temML && !temAmz ? ' ML' : temAmz && !temML ? ' Amazon' : '';
+      const fora = typeof canaisForaDoMLDaSelecao === 'function' ? canaisForaDoMLDaSelecao() : (temAmz ? ['Amazon'] : []);
+      const suf = temML && !fora.length ? ' ML' : !temML && fora.length === 1 ? ' ' + fora[0] : '';
       const estimada = selecaoTemFinanceiro();
       const por = {
         'kpi-liq-rotulo': estimada ? 'Receita L\u00edquida Estimada' : 'Receita Liquida' + suf,
@@ -6587,10 +6629,11 @@
     function aplicarAbasPorCanal() {
       aplicarRotulosPorCanal();
       const temML = selecaoTemMercadoLivre(), temAmz = selecaoTemAmazon();
+      const fora = typeof canaisForaDoMLDaSelecao === 'function' ? canaisForaDoMLDaSelecao() : (temAmz ? ['Amazon'] : []);
       ABAS_SO_MERCADO_LIVRE.forEach(aba => {
         document.querySelectorAll(`[onclick="switchTab('${aba}')"]`).forEach(b => {
           b.style.display = temML ? '' : 'none';
-          b.title = temML && temAmz ? 'S\u00f3 Mercado Livre: a Amazon n\u00e3o entra nesta aba' : '';
+          b.title = temML && fora.length ? 'S\u00f3 Mercado Livre: ' + fora.join(' e ') + (fora.length > 1 ? ' n\u00e3o entram' : ' n\u00e3o entra') + ' nesta aba' : '';
         });
       });
       // Sem conta ML na selecao, uma aba so-ML que estava aberta nao pode ficar na tela.
@@ -7944,6 +7987,8 @@
 
     async function loadReputation() {
       if (selecaoConsolidada()) { reputacaoData = null; _repIndisponivelConsolidado = true; return; }
+      // Shopee sozinha: reputacao e do vendedor do ML; nao ha o que pedir ao proxy.
+      if (typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao()) { reputacaoData = null; return; }
       try {
         const data = await mlFetch(`/users/${USER_ID}`);
         reputacaoData = data.seller_reputation || null;
@@ -9460,6 +9505,18 @@
       _soldEl.title = (totalSold !== null && semVendido > 0) ? semVendido + ' an\u00fancio' + (semVendido !== 1 ? 's' : '') + ' sem vendas informadas (Amazon) fora da soma' : '';
       document.getElementById('kpi-avgprice').textContent = avgPrice === null ? MOD_PLACEHOLDER
         : 'R$\u00a0' + avgPrice.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+      // Shopee: anuncios e estoque NAO fazem parte desta integracao (so vendas e
+      // financeiro). Sozinha, os cards de catalogo sao indisponiveis — nunca 0;
+      // junto do ML, valem so para o ML e o title diz isso.
+      const _motCat = 'Cat\u00e1logo e estoque da Shopee ainda n\u00e3o integrados';
+      const _catIds = ['kpi-active', 'kpi-paused', 'kpi-nostock', 'kpi-stock', 'kpi-sold', 'kpi-avgprice'];
+      if ((typeof soShopeeNaSelecao === 'function' ? soShopeeNaSelecao() : false)) {
+        _catIds.forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = htmlIndisponivel(_motCat); });
+        const tot = document.getElementById('kpi-total'); if (tot) tot.textContent = '\u2014';
+        const sub = document.getElementById('kpi-stock-sub'); if (sub) sub.textContent = 'n\u00e3o integrado';
+      } else if ((typeof selecaoTemShopee === 'function' ? selecaoTemShopee() : false)) {
+        _catIds.forEach(id => { const el = document.getElementById(id); if (el) el.title = (el.title ? el.title + '\n' : '') + _motCat + ': sem a Shopee'; });
+      }
     }
 
     function renderKPIsPeriodo() {
@@ -9531,14 +9588,32 @@
         cardApurado('kpi-liq', 'kpi-liq-pct', liquido, _k && _k.liquido, 'l\u00edquido', true);
         cardApurado('kpi-tarifa-ml', 'kpi-tarifa-ml-pct', tarifaML, _k && _k.tarifaML, 'tarifa', true);
         cardApurado('kpi-tarifa-env', 'kpi-tarifa-env-pct', tarifaEnv, _k && _k.tarifaEnv, 'frete', false);
+        // Shopee sozinha: tarifa e frete vem do REPASSE por pedido (escrow), nao
+        // da regra do ML. Mostra o valor das vendas que ja tem repasse, rotulado
+        // como tal; sem repasse nenhum, indisponivel.
+        const _fShp = (typeof soShopeeNaSelecao === 'function' ? soShopeeNaSelecao() : false) && _ap && _ap.porConta ? Object.values(_ap.porConta).find(x => x && x.shopee) : null;
+        if (_fShp) {
+          const f = _fShp.shopee, c = f.custos || {}, n = (f.pedidos.escrowFinal || 0) + (f.pedidos.escrowProvisorio || 0);
+          const cob = n + ' de ' + f.pedidos.vendas + ' venda' + (f.pedidos.vendas === 1 ? '' : 's') + ' com repasse';
+          const pinta = (idV, idS, valor, oQue) => {
+            const v = document.getElementById(idV), t = document.getElementById(idS);
+            if (!n) { if (v) v.innerHTML = htmlIndisponivel('nenhuma venda do per\u00edodo com repasse informado pela Shopee'); if (t) t.textContent = 'aguardando repasse'; return; }
+            if (v) { v.textContent = fmt(valor); v.title = oQue + ' das vendas com repasse informado pela Shopee'; }
+            if (t) t.textContent = cob + (n < f.pedidos.vendas ? ' \u00b7 parcial' : '');
+          };
+          pinta('kpi-tarifa-ml', 'kpi-tarifa-ml-pct', (c.comissao || 0) + (c.taxaServico || 0) + (c.taxaTransacao || 0) + (c.comissaoAfiliados || 0), 'Comiss\u00e3o, taxa de servi\u00e7o, transa\u00e7\u00e3o e afiliados');
+          pinta('kpi-tarifa-env', 'kpi-tarifa-env-pct', c.freteVendedor || 0, 'Frete que ficou com o vendedor');
+        }
         // A ressalva inteira, por extenso, logo abaixo dos cards.
         const _avisoFin = document.getElementById('kpi-ressalva-financeiro');
         if (_avisoFin) {
           const txt = textoRessalvas(_k, false);
           const amz = textoFinanceiroAmazon(_ap && _ap.porConta);
+          const shp = typeof textoFinanceiroShopee === 'function' ? textoFinanceiroShopee(_ap && _ap.porConta) : '';
           const partes = [];
           if (txt) partes.push('<b>L\u00edquido provis\u00f3rio.</b> ' + escHtml(txt));
           if (amz) partes.push(amz);
+          if (shp) partes.push(shp);
           _avisoFin.style.display = partes.length ? 'block' : 'none';
           _avisoFin.innerHTML = partes.length ? htmlAvisoSelecao(partes.join('<br>')) : '';
         }
@@ -9608,8 +9683,12 @@
       // A Amazon nao informa visitas: sem conta ML na selecao, visitas e
       // conversao sao indisponiveis; com ML junto, as visitas sao so do ML e a
       // conversao (vendas de todos / visitas do ML) seria falsa.
+      // Shopee: esta integracao nao le visitas (a API de visitas da Shopee nao foi integrada).
       const _amzVis = selecaoTemAmazon();
-      const _motVis = 'A Amazon n\u00e3o informa visitas';
+      const _foraVis = (typeof canaisForaDoMLDaSelecao === 'function' ? canaisForaDoMLDaSelecao() : []);
+      const _semVis = _amzVis || _foraVis.length > 0;
+      const _motVis = _foraVis.length === 1 && _foraVis[0] === 'Amazon' ? 'A Amazon n\u00e3o informa visitas'
+        : (_foraVis.join(' e ') + ': visitas n\u00e3o integradas');
       // FASE A8: a API de visitas so cobre 150 dias ate hoje.
       const _gVis = gdrGet();
       const _janVis = janelaVisitas(_gVis.from, _gVis.toEfetivo);
@@ -9618,11 +9697,11 @@
         : _janVis === 'fora' ? 'fora dos 150 dias da API' : 'no per\u00edodo';
       const _motJanela = 'Per\u00edodo fora dos \u00faltimos 150 dias cobertos pela API de visitas';
       const _motFalhaVis = 'A consulta de visitas falhou';
-      if (_perOk && _amzVis && !selecaoTemMercadoLivre()) document.getElementById('kpi-visitas').innerHTML = htmlIndisponivel(_motVis);
+      if (_perOk && _semVis && !selecaoTemMercadoLivre()) document.getElementById('kpi-visitas').innerHTML = htmlIndisponivel(_motVis);
       else if (_perOk && _janVis === 'fora') document.getElementById('kpi-visitas').innerHTML = htmlIndisponivel(_motJanela);
       else if (_perOk && _visitasPeriodoOk === false) document.getElementById('kpi-visitas').innerHTML = htmlIndisponivel(_motFalhaVis);
       else document.getElementById('kpi-visitas').textContent = _perOk ? totalVisitas.toLocaleString('pt-BR') : MOD_PLACEHOLDER;
-      if (_perOk && _amzVis && selecaoTemMercadoLivre()) document.getElementById('kpi-visitas').title = 'S\u00f3 Mercado Livre: ' + _motVis.toLowerCase();
+      if (_perOk && _semVis && selecaoTemMercadoLivre()) document.getElementById('kpi-visitas').title = 'S\u00f3 Mercado Livre: ' + _motVis.toLowerCase();
       // FASE A2: sem totais confiaveis (sem historico em memoria), Transacoes,
       // Unidades e Ticket mostram placeholder — nunca zero, nunca a soma
       // parcial de porItem. O title diz por que. Ver totaisDoPeriodo.
@@ -9633,7 +9712,7 @@
       document.getElementById('kpi-transacoes').textContent = _totOk ? totalTransacoes.toLocaleString('pt-BR') : MOD_PLACEHOLDER;
       document.getElementById('kpi-unidades').textContent = _totOk ? totalUnidades.toLocaleString('pt-BR') : MOD_PLACEHOLDER;
       ['kpi-transacoes', 'kpi-unidades', 'kpi-ticket'].forEach(id => { document.getElementById(id).title = _totTitle; });
-      if (_perOk && _amzVis) document.getElementById('kpi-conversao').innerHTML = htmlIndisponivel(_motVis + ': sem elas n\u00e3o h\u00e1 convers\u00e3o');
+      if (_perOk && _semVis) document.getElementById('kpi-conversao').innerHTML = htmlIndisponivel(_motVis + ': sem elas n\u00e3o h\u00e1 convers\u00e3o');
       else if (_perOk && _janVis === 'fora') document.getElementById('kpi-conversao').innerHTML = htmlIndisponivel(_motJanela + ': sem elas n\u00e3o h\u00e1 convers\u00e3o');
       else if (_perOk && _visitasPeriodoOk === false) document.getElementById('kpi-conversao').innerHTML = htmlIndisponivel(_motFalhaVis + ': sem elas n\u00e3o h\u00e1 convers\u00e3o');
       else document.getElementById('kpi-conversao').textContent = _perOk ? conversaoGeral.toFixed(1) + '%' : MOD_PLACEHOLDER;
@@ -9672,6 +9751,7 @@
     function rotuloMetodo(metodo) {
       if (metodo === 'apurado_pedidos_envios') return 'valor real dos pedidos e envios';
       if (metodo === 'transacoes_amazon') return 'Amazon: sem tarifa calculada';
+      if (metodo === 'escrow_shopee') return 'Shopee: repasse informado por pedido';
       if (metodo === 'misto') return 'Overwine estimada + demais apuradas';
       return 'estimado';
     }
@@ -9705,6 +9785,45 @@
         if (a.retidas) t += ' ' + a.retidas + ' transa\u00e7\u00e3o(\u00f5es) retida(s).';
         if (a.debitos && a.debitos.pedidos) t += ' ' + a.debitos.pedidos + ' venda(s) com d\u00e9bito lan\u00e7ado (' + fmt(a.debitos.valor) + '), possivelmente reembolso: o faturamento n\u00e3o foi reduzido.';
         if (a.lancamentosSemPedido && a.lancamentosSemPedido.quantidade) t += ' Lan\u00e7amentos sem pedido no per\u00edodo: ' + fmt(a.lancamentosSemPedido.valor) + ' (n\u00e3o s\u00e3o venda).';
+        out.push(t);
+      });
+      return out.join('<br>');
+    }
+
+    /**
+     * Shopee: o repasse (escrow) que a Shopee informa POR PEDIDO, com a
+     * composicao de comissao, taxas, cupons, frete e reembolsos. O liquido do
+     * periodo so existe quando TODAS as vendas tem escrow final (pedido
+     * concluido); antes disso mostra o que se sabe, separado do provisorio.
+     */
+    function textoFinanceiroShopee(porConta) {
+      if (!porConta) return '';
+      const fmt = v => 'R$\u00a0' + Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const out = [];
+      Object.keys(porConta).forEach(id => {
+        const f = porConta[id] && porConta[id].shopee;
+        if (!f) return;
+        const p = f.pedidos || {};
+        let t = '<b>' + escHtml(contaNome(id)) + ': repasse da Shopee por pedido.</b> ';
+        if (!p.vendas) { out.push(t + 'Nenhuma venda no per\u00edodo.'); return; }
+        t += p.vendas + ' venda' + (p.vendas === 1 ? '' : 's') + ': ' + p.escrowFinal + ' com repasse final (' + fmt(f.liquidoFinal) + ')';
+        if (p.escrowProvisorio) t += ', ' + p.escrowProvisorio + ' com repasse provis\u00f3rio (' + fmt(f.liquidoProvisorio) + ', pode mudar at\u00e9 a conclus\u00e3o)';
+        if (p.semEscrow) t += ', ' + p.semEscrow + ' ainda sem repasse informado';
+        t += '.';
+        const c = f.custos || {};
+        const taxas = (c.comissao || 0) + (c.taxaServico || 0) + (c.taxaTransacao || 0);
+        t += ' Nas vendas com repasse: comiss\u00e3o ' + fmt(c.comissao) + ', taxa de servi\u00e7o ' + fmt(c.taxaServico) + ', taxa de transa\u00e7\u00e3o ' + fmt(c.taxaTransacao) + ' (total ' + fmt(taxas) + ')';
+        if (c.comissaoAfiliados) t += ', afiliados ' + fmt(c.comissaoAfiliados);
+        if (c.cupomVendedor) t += ', cupons do vendedor ' + fmt(c.cupomVendedor);
+        if (c.freteVendedor) t += ', frete pago pelo vendedor ' + fmt(c.freteVendedor);
+        if (c.reembolsoDevolucao) t += ', reembolsos ' + fmt(c.reembolsoDevolucao);
+        if (c.ajustes) t += ', ajustes ' + fmt(c.ajustes);
+        t += '.';
+        if (f.devolucoes && f.devolucoes.pedidos) t += ' ' + f.devolucoes.pedidos + ' venda(s) com devolu\u00e7\u00e3o ou reembolso.';
+        const b = f.bancadoPelaShopee || {};
+        const banc = (b.cupomShopee || 0) + (b.descontoShopee || 0) + (b.moedas || 0);
+        if (banc) t += ' Bancado pela Shopee (n\u00e3o sai do vendedor): ' + fmt(banc) + ' em cupons, descontos e moedas.';
+        if (f.liquidoCompleto === null) t += ' L\u00edquido do per\u00edodo indispon\u00edvel at\u00e9 todas as vendas terem repasse final.';
         out.push(t);
       });
       return out.join('<br>');
@@ -10466,7 +10585,7 @@
     // renderOrdTable SEM alteracao de conteudo, para que a primeira pagina
     // (preview) e a tabela definitiva produzam exatamente o mesmo HTML.
     function ordStatusBadge(s) {
-      if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s);
+      if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s); if (String(s || '').indexOf('shopee:') === 0) return badgeStatusShopee(s);
       if (s === 'paid') return `<span class="badge active">Pago</span>`;
       if (s === 'cancelled') return `<span class="badge closed">Cancelado</span>`;
       return `<span class="badge paused">${s}</span>`;
@@ -10601,7 +10720,7 @@
     }
 
     async function enrichOrderDetail(order) {
-      if (pedidoAmazon(order)) return; // detalhe vem do snapshot; o proxy e do Mercado Livre
+      if ((pedidoAmazon(order) || (typeof pedidoShopee === 'function' && pedidoShopee(order)))) return; // detalhe vem do snapshot; o proxy e do Mercado Livre
       const oid = String(order.id);
       const sid = order.shipping?.id;
       const jobs = [];
@@ -10659,6 +10778,9 @@
       if (lt === 'amazon_fba') return { tag: 'FBA', cls: 'full', desc: 'Amazon FBA (estoque no centro da Amazon)' };
       if (lt === 'amazon_easy_ship') return { tag: 'EASY SHIP', cls: 'flex', desc: 'Amazon Easy Ship (coleta pela Amazon, estoque do vendedor)' };
       if (lt === 'amazon_envio_proprio') return { tag: 'PROPRIO', cls: 'proprio', desc: 'Envio pr\u00f3prio do vendedor na Amazon' };
+      // Shopee: Full da Shopee (FBS) ou envio do vendedor. Nunca vira o Full do ML.
+      if (lt === 'shopee_full') return { tag: 'FULL SHOPEE', cls: 'full', desc: 'Full da Shopee (estoque no centro da Shopee)' };
+      if (lt === 'shopee_vendedor') return { tag: 'PROPRIO', cls: 'proprio', desc: 'Envio do vendedor na Shopee' };
       // Mapeia logistic_type do ML para tag visual
       if (lt === 'fulfillment') return { tag: 'FULL', cls: 'full', desc: 'Mercado Envios Full (estoque no CD do ML)' };
       if (lt === 'self_service') return { tag: 'FLEX', cls: 'flex', desc: 'Mercado Envios Flex (entrega propria no dia)' };
@@ -10695,7 +10817,7 @@
     }
 
     function odOrderStatusBadge(s) {
-      if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s);
+      if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s); if (String(s || '').indexOf('shopee:') === 0) return badgeStatusShopee(s);
       if (s === 'paid') return '<span class="badge active">Pago</span>';
       if (s === 'cancelled') return '<span class="badge closed">Cancelado</span>';
       return `<span class="badge paused">${escHtml(s || '-')}</span>`;
@@ -11018,7 +11140,7 @@
           dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
       };
       const statusBadge = s => {
-        if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s);
+        if (String(s || '').indexOf('amazon:') === 0) return badgeStatusAmazon(s); if (String(s || '').indexOf('shopee:') === 0) return badgeStatusShopee(s);
         if (s === 'paid') return `<span class="badge active">Pago</span>`;
         if (s === 'cancelled') return `<span class="badge closed">Cancelado</span>`;
         return `<span class="badge paused">${s}</span>`;
@@ -11370,9 +11492,9 @@
       const populacao = new Map();
       const incluir = o => {
         if (!o || o.id == null || !dentroDoPeriodo(o.date_created, ini, fim)) return;
-        const amz = pedidoAmazon(o);
-        if (soML && amz) return;
-        populacao.set((amz ? 'amz:' : 'ml:') + o.id, o);
+        const amz = pedidoAmazon(o), shp = typeof pedidoShopee === 'function' && pedidoShopee(o);
+        if (soML && (amz || shp)) return;
+        populacao.set((amz ? 'amz:' : shp ? 'shp:' : 'ml:') + o.id, o);
       };
       allOrders.forEach(incluir);
       if (comML) allCancelledOrders.forEach(incluir);
@@ -15464,7 +15586,7 @@
     function expMontarPacotes(pedidos, logPorEnvio, desdeYmd, contaPadrao) {
       const pacotes = {};
       for (const o of pedidos || []) {
-        if (!o || pedidoAmazon(o) || pedidoCancelado(o)) continue;
+        if (!o || (pedidoAmazon(o) || (typeof pedidoShopee === 'function' && pedidoShopee(o))) || pedidoCancelado(o)) continue;
         const sid = o.shipping && o.shipping.id != null ? String(o.shipping.id) : null;
         if (!sid) continue;
         if (o.shipping.logistic_type === 'fulfillment' || (logPorEnvio && logPorEnvio[sid] === 'fulfillment')) continue;
@@ -15787,7 +15909,7 @@
         const eNome = empresaDaConta(id);
         if (!empresas.some(x => x.nome === eNome)) empresas.push({ nome: eNome });
         const canal = c ? c.canal : 'ml';
-        if (!canais.some(x => x.id === canal)) canais.push({ id: canal, nome: canal === 'ml' ? 'Mercado Livre' : canal === 'amazon' ? 'Amazon (indisponível)' : ((c && c.canalRotulo) || canal) });
+        if (!canais.some(x => x.id === canal)) canais.push({ id: canal, nome: canal === 'ml' ? 'Mercado Livre' : canal === 'amazon' ? 'Amazon (indisponível)' : canal === 'shopee' ? 'Shopee (indisponível)' : ((c && c.canalRotulo) || canal) });
       });
       const antesE = emp.value, antesC = can.value;
       emp.innerHTML = (empresas.length > 1 ? '<option value="*">Todas as empresas</option>' : '') + empresas.map(e => '<option value="' + escHtml(e.nome) + '">' + escHtml(e.nome) + '</option>').join('');
@@ -15837,6 +15959,7 @@
       const fSt = _expFiltroCard || (document.getElementById('exp-f-status') || {}).value || 'todos';
       const mostrarML = temML && (fCan === '*' || fCan === 'ml');
       const mostrarAmz = temAmz && (fCan === '*' || fCan === 'amazon');
+      const mostrarShp = (typeof selecaoTemShopee === 'function' ? selecaoTemShopee() : false) && (fCan === '*' || fCan === 'shopee');
 
       // Pacotes do Mercado Livre, filtrados por empresa
       const todos = expPronto() ? expPacotesAtuais() : {};
@@ -15850,6 +15973,7 @@
       const av = [];
       if (_expErro) av.push('<div class="exp-aviso erro">' + escHtml(_expErro) + '</div>');
       if (mostrarAmz) av.push('<div class="exp-aviso neutro"><strong>Amazon: indisponível na Expedição.</strong> Ainda não há fonte confiável de prazo de postagem e de bipagem para os pedidos da Amazon. Eles não entram nesta lista nem nas contagens.</div>');
+      if (mostrarShp) av.push('<div class="exp-aviso neutro"><strong>Shopee: indisponível na Expedição.</strong> A loja opera pelo Full da Shopee e a integração atual é de vendas e financeiro. Os pedidos da Shopee não entram nesta lista nem nas contagens.</div>');
       if (mostrarML && expPronto()) {
         const falta = [];
         if (r.consultando) falta.push(r.consultando + ' envio' + (r.consultando > 1 ? 's' : '') + ' ainda sem resposta (os pedidos mais próximos do dia são consultados primeiro)');
@@ -16639,6 +16763,7 @@
      * com o relogio errado nao mostra idade negativa nem de horas.
      */
     let _pedidosCheckRecebidoEmMs = 0;   // Date.now() local quando o status chegou
+    let _ultimoShopee = null;            // estado de atualizacao da Shopee (status.shopee), quando ha
     let _ultimoAmazon = null;            // estado de atualizacao da Amazon (status.amazon), quando ha
     let _pedidosIdadeCheckS = null;       // idade do ultimo check, segundo o servidor
     let _pedidosIndicadorTimer = null;
@@ -16757,6 +16882,7 @@
      */
     function registrarStatusPedidos(body) {
       _ultimoAmazon = (body && body.amazon) ? body.amazon : null;
+      _ultimoShopee = (body && body.shopee) ? body.shopee : null;
       _pedidosFalha = _falhaSyncDoStatus(body);
       const idade = _idadeDoUltimoCheck(body);
       _pedidosIdadeCheckS = (idade === null) ? null : idade;
@@ -16863,11 +16989,35 @@
       }
       if (_ultimoPartial && !atrasado && !falhou) texto += ' \u00b7 sincronizacao em andamento';
       const amz = textoAtualizacaoAmazon(_ultimoAmazon);
-      el.textContent = texto + mudou + (amz.curto ? ' \u00b7 ' + amz.curto : '');
+      const shp = typeof textoAtualizacaoShopee === 'function' && typeof _ultimoShopee !== 'undefined' ? textoAtualizacaoShopee(_ultimoShopee) : { curto: '', longo: '', alerta: false };
+      if (shp.alerta) falhou = true;
+      el.textContent = texto + mudou + (amz.curto ? ' \u00b7 ' + amz.curto : '') + (shp.curto ? ' \u00b7 ' + shp.curto : '');
       el.style.color = falhou ? 'var(--red)' : (atrasado ? 'var(--amber)' : '');
-      el.title = (falhou && _pedidosFalha.motivo ? ('Motivo: ' + _pedidosFalha.motivo + '\n') : '') +
+      el.title = (falhou && _pedidosFalha && _pedidosFalha.motivo ? ('Motivo: ' + _pedidosFalha.motivo + '\n') : '') +
         (_ultimoNewestDate ? ('Pedido mais recente: ' + _ultimoNewestDate + '\n') : '') +
-        (_ultimoUpdatedAt ? ('Ultima publicacao do snapshot: ' + _ultimoUpdatedAt) : '') + (amz.longo ? '\n' + amz.longo : '');
+        (_ultimoUpdatedAt ? ('Ultima publicacao do snapshot: ' + _ultimoUpdatedAt) : '') + (amz.longo ? '\n' + amz.longo : '') + (shp.longo ? '\n' + shp.longo : '');
+    }
+
+    /**
+     * Shopee: saude da integracao (status.shopee). Autorizacao perdida e o
+     * unico estado que pede acao de alguem: vira alerta no indicador.
+     * `body.shopee` e um objeto (uma conta) ou um mapa conta -> estado.
+     */
+    function textoAtualizacaoShopee(a) {
+      if (!a) return { curto: '', longo: '', alerta: false };
+      const lista = a.autorizada !== undefined ? [['Shopee', a]] : Object.keys(a).map(id => [contaNome(id), a[id]]);
+      const hm = d => d ? new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : null;
+      const curto = [], longo = [];
+      let alerta = false;
+      lista.forEach(([nome, e]) => {
+        if (!e) return;
+        if (!e.autorizada || e.reautorizacaoNecessaria) { alerta = true; curto.push(nome + ': autoriza\u00e7\u00e3o da loja precisa ser refeita'); }
+        else if (e.cargaEmAndamento) curto.push(nome + ': carga inicial em andamento');
+        else if (e.ultimoPasso && e.ultimoPasso.ok === false) curto.push(nome + ': \u00faltima consulta falhou');
+        longo.push(nome + ': pedidos lidos at\u00e9 ' + (hm(e.pedidosLidosAte) || '\u2014') + (e.refreshValidoAte ? ', autoriza\u00e7\u00e3o renovada at\u00e9 ' + hm(e.refreshValidoAte) : '') +
+          '. Com esta aba aberta o painel pede atualiza\u00e7\u00e3o a cada poucos minutos; sem aba, a reconcilia\u00e7\u00e3o agendada a cada 3 horas.');
+      });
+      return { curto: curto.join(' \u00b7 '), longo: longo.join('\n'), alerta };
     }
 
     /**
