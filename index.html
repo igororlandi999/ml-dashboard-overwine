@@ -3715,12 +3715,12 @@
         <div class="kpi-card">
           <div class="kpi-label">Ticket Medio</div>
           <div class="kpi-value" id="ord-ticket">-</div>
-          <div class="kpi-delta neutral">vendas do histórico</div>
+          <div class="kpi-delta neutral">no período</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Cancelamentos</div>
           <div class="kpi-value" id="ord-cancel" style="color:var(--red)">-</div>
-          <div class="kpi-delta neutral">no período</div>
+          <div class="kpi-delta neutral" id="ord-cancel-sub">no período</div>
         </div>
         <div class="kpi-card highlight" id="ord-filtro-card">
           <div class="kpi-label">Periodo Filtrado</div>
@@ -7193,6 +7193,7 @@
         }
         ordersPreview = body.items;
         ordersPreviewState = "loaded";
+        if (typeof atualizarIndicadorPedidos === 'function') atualizarIndicadorPedidos();
         _ordersPreviewVersao = Number.isInteger(body.versao) ? body.versao : null;
         return ordersPreview;
       })().catch(err => {
@@ -7783,6 +7784,7 @@
         _ordersServedFrom = "snapshot"; // Fase 5c
         _ordersLoadState = "loaded";   // Fase 5c
         setLoadingText(`${allOrders.length} pedidos`);
+        if (typeof atualizarIndicadorPedidos === 'function') atualizarIndicadorPedidos();   // ultima venda valida vem do historico
       } catch (e) {
         const msg = (e && e.message) || '';
         // Sessao expirada / 401: backendFetch ja chamou handleSessionExpired().
@@ -7857,6 +7859,7 @@
             _ultimoUpdatedAt = st.updatedAt || _ultimoUpdatedAt;
             _ultimoPartial = !!st.partial;
             mesclou = true;
+            if (typeof atualizarIndicadorPedidos === 'function') atualizarIndicadorPedidos();
             console.info('[orders] versao', body.versao, '- primeira pagina mesclada:', novos, 'novo(s), total', allOrders.length);
           }
         }
@@ -8416,6 +8419,25 @@
     /** Ticket medio EXIBIDO = faturamento exibido / pedidos exibidos. Zero pedidos => 0 (a tela trata o placeholder). */
     function ticketMedioExibido(faturamento, pedidos) {
       return pedidos > 0 ? faturamento / pedidos : 0;
+    }
+
+    /**
+     * Ticket medio: UMA metrica, UMA fonte, UM arredondamento. O card da Visao
+     * Geral e o da aba Pedidos mostram o mesmo numero: faturamento bruto do
+     * periodo selecionado / vendas do periodo (ticketMedioExibido), com
+     * centavos. Antes o da aba Pedidos usava o historico inteiro em memoria e
+     * os dois arredondavam para reais, e a mesma loja aparecia com R$ 112 e
+     * R$ 111 ao mesmo tempo.
+     */
+    let _ticketMedioPeriodo = null;   // null = indisponivel (placeholder)
+    function fmtTicketMedio(v) {
+      return 'R$\u00a0' + Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function escreverTicketPedidos() {
+      const el = (typeof document !== 'undefined') ? document.getElementById('ord-ticket') : null;
+      if (!el) return;
+      el.textContent = _ticketMedioPeriodo === null ? MOD_PLACEHOLDER : fmtTicketMedio(_ticketMedioPeriodo);
+      el.title = 'Mesmo valor do Ticket M\u00e9dio da Vis\u00e3o Geral: faturamento bruto do per\u00edodo / vendas do per\u00edodo.';
     }
 
     /**
@@ -9846,7 +9868,9 @@
       else document.getElementById('kpi-conversao').textContent = _perOk ? conversaoGeral.toFixed(1) + '%' : MOD_PLACEHOLDER;
       document.getElementById('kpi-conversao').title = _janVis === 'truncada'
         ? 'Visitas s\u00f3 dos \u00faltimos 150 dias do per\u00edodo (limite da API); vendas do per\u00edodo inteiro: convers\u00e3o superestimada.' : '';
-      document.getElementById('kpi-ticket').textContent = _totOk ? fmt(ticketMedio) : MOD_PLACEHOLDER;
+      document.getElementById('kpi-ticket').textContent = _totOk ? (typeof fmtTicketMedio === 'function' ? fmtTicketMedio(ticketMedio) : fmt(ticketMedio)) : MOD_PLACEHOLDER;
+      _ticketMedioPeriodo = _totOk ? ticketMedio : null;
+      if (typeof escreverTicketPedidos === 'function') escreverTicketPedidos();
     }
 
     /**
@@ -9958,7 +9982,11 @@
         if (f.devolucoes && f.devolucoes.pedidos) t += ' ' + f.devolucoes.pedidos + ' venda(s) com devolu\u00e7\u00e3o ou reembolso.';
         const b = f.bancadoPelaShopee || {};
         const banc = (b.cupomShopee || 0) + (b.descontoShopee || 0) + (b.moedas || 0);
-        if (banc) t += ' Bancado pela Shopee (n\u00e3o sai do vendedor): ' + fmt(banc) + ' em cupons, descontos e moedas.';
+        // Limitacao conhecida (homologacao de 16/12/2026): soma do escrow das vendas.
+        // Em pedidos pagos e depois cancelados a Shopee zera esses valores, e o
+        // Seller Center pode mostrar um valor maior (nov/2026: R$ 16,74 a mais).
+        // Nao entra no faturamento nem no liquido; fica sinalizado na tela.
+        if (banc) t += ' Bancado pela Shopee (n\u00e3o sai do vendedor): ' + fmt(banc) + ' em cupons, descontos e moedas (estimativa pelo repasse das vendas; pode diferir do Seller Center, ainda em valida\u00e7\u00e3o).';
         if (f.liquidoCompleto === null) t += ' L\u00edquido do per\u00edodo indispon\u00edvel at\u00e9 todas as vendas terem repasse liberado pela Shopee.';
         out.push(t);
       });
@@ -10674,12 +10702,17 @@
       if (_cancEl) _cancEl.title = _canc.disponivel
         ? _canc.cancelados + ' cancelados em ' + _canc.pedidos + ' pedidos do per\u00edodo'
         : textoCancelamentoIndisponivel(_canc.motivo);
+      // O motivo tambem fica VISIVEL abaixo do numero: no celular nao ha
+      // tooltip, e um "\u2014" sozinho parecia falha de tela.
+      const _cancSub = document.getElementById('ord-cancel-sub');
+      if (_cancSub) _cancSub.textContent = _canc.disponivel ? 'no per\u00edodo' : textoCancelamentoIndisponivel(_canc.motivo);
 
       if (!pedidosEmMemoria()) {
         const j = _metrics && _metrics.janelas;
         if (!j) {
           ['ord-hoje-val', 'ord-hoje-cnt', 'ord-mes-val', 'ord-mes-cnt',
-           'ord-sem-val', 'ord-sem-cnt', 'ord-ticket'].forEach(id => set(id, MOD_PLACEHOLDER));
+           'ord-sem-val', 'ord-sem-cnt'].forEach(id => set(id, MOD_PLACEHOLDER));
+          if (typeof escreverTicketPedidos === 'function') escreverTicketPedidos();
           set('ord-cancel', cancelTxt);
           return;
         }
@@ -10691,12 +10724,13 @@
         set('ord-mes-cnt', num(j.mesAtual.pedidos));
         set('ord-sem-val', din(j.ultimos7.receita));
         set('ord-sem-cnt', num(j.ultimos7.pedidos));
-        set('ord-ticket', din(j.historico.ticketMedio));
+        if (typeof escreverTicketPedidos === 'function') escreverTicketPedidos();
         set('ord-cancel', cancelTxt);
         return;
       }
 
       renderPedidosKPIsLocal();
+      if (typeof escreverTicketPedidos === 'function') escreverTicketPedidos();
       set('ord-cancel', cancelTxt);
     }
 
@@ -10754,15 +10788,12 @@
       let hojVal = 0, hojCnt = 0;
       let mesVal = 0, mesCnt = 0;
       let semVal = 0, semCnt = 0;
-      let totalPago = 0, cntPago = 0;
-
       allOrders.forEach(o => {
         const dia = ymdBRT(o.date_created);  // dia do pedido em BRT
         const m = dia.slice(0, 7);
         const val = o.paid_amount || 0;
         if (pedidoForaDaVenda(o)) return;
         if (pedidoPago(o)) {
-          totalPago += val; cntPago++;
           if (dia === hoje) { hojVal += val; hojCnt++; }
           if (m === mes) { mesVal += val; mesCnt++; }
           if (dentroDoPeriodo(o.date_created, semIni, hojeFim)) { semVal += val; semCnt++; }
@@ -10776,7 +10807,7 @@
       document.getElementById('ord-mes-cnt').textContent = mesCnt;
       document.getElementById('ord-sem-val').textContent = fmt(semVal);
       document.getElementById('ord-sem-cnt').textContent = semCnt;
-      document.getElementById('ord-ticket').textContent = fmt(cntPago > 0 ? totalPago / cntPago : 0);
+      // Ticket medio: escrito por escreverTicketPedidos (mesma fonte da Visao Geral).
     }
 
     // Onda F: markup de UMA linha da tabela de Pedidos. Extraido de
@@ -17141,17 +17172,40 @@
      * check com mais de 3 minutos vira aviso: e o sinal de que a cadeia
      * (poll → refresh → sync) parou, e nao de que nao houve venda.
      */
+    /**
+     * date_created da ULTIMA VENDA VALIDA em memoria, ou null quando nao se
+     * sabe. Venda = contaComoVenda (a regra do faturamento e da contagem de
+     * vendas, em todos os canais). Com o historico carregado, o mais novo dele;
+     * antes disso, a primeira pagina da aba Pedidos, se ja trouxer uma venda.
+     * Sem nenhuma das duas, null: o cabecalho nao afirma hora de venda.
+     */
+    function ultimaVendaValida() {
+      const listas = [];
+      if (typeof allOrders !== 'undefined' && typeof _ordersLoadState !== 'undefined' && _ordersLoadState === 'loaded' && Array.isArray(allOrders)) listas.push(allOrders);
+      else if (typeof ordersPreview !== 'undefined' && typeof ordersPreviewState !== 'undefined' && ordersPreviewState === 'loaded' && Array.isArray(ordersPreview)) listas.push(ordersPreview);
+      let melhor = null;
+      for (const lista of listas) {
+        for (const o of lista) {
+          if (!o || !contaComoVenda(o.status) || !o.date_created) continue;
+          const t = Date.parse(o.date_created);
+          if (!isNaN(t) && (melhor === null || t > melhor)) melhor = t;
+        }
+      }
+      return melhor === null ? null : new Date(melhor).toISOString();
+    }
+
     function atualizarIndicadorPedidos() {
       const el = (typeof document !== 'undefined') ? document.getElementById('last-update') : null;
       if (!el) return;
-      // Hora da VENDA (date_created do pedido mais novo), nao da publicacao.
+      // Hora da ULTIMA VENDA VALIDA: o pedido mais novo que conta como venda
+      // pela MESMA regra do faturamento (contaComoVenda). Cancelado, nao pago
+      // ou pendente nunca atualiza o indicador. `newestDate` do status e o
+      // pedido mais novo de QUALQUER status e por isso nao serve aqui.
       let mudou = '';
-      if (_ultimoNewestDate) {
-        const d = new Date(_ultimoNewestDate);
+      const venda = ultimaVendaValida();
+      if (venda) {
+        const d = new Date(venda);
         if (!isNaN(d)) mudou = ' \u00b7 \u00faltima venda ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      } else if (_ultimoUpdatedAt) {
-        const d = new Date(_ultimoUpdatedAt);
-        if (!isNaN(d)) mudou = ' \u00b7 \u00faltima venda registrada ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
       }
       const idade = _idadePedidosAgoraS();
       let texto;
@@ -17173,8 +17227,8 @@
         const legivel = /token/i.test(motivo) ? 'token do Mercado Livre recusado' : motivo.slice(0, 80);
         texto = 'Falha ao sincronizar pedidos' + quem + desde + (legivel ? ' \u2014 ' + legivel : '');
       } else if (idade === null) {
-        texto = _ultimoUpdatedAt ? ('Pedidos atualizados' + mudou.replace(' \u00b7 \u00faltima venda registrada', ' \u00e0s')) : ('Atualizado ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
-        mudou = '';
+        const pub = _ultimoUpdatedAt ? new Date(_ultimoUpdatedAt) : null;
+        texto = (pub && !isNaN(pub)) ? ('Pedidos atualizados \u00e0s ' + pub.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })) : ('Atualizado ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
       } else if (idade < 5) {
         texto = 'Pedidos atualizados agora';
       } else if (idade < 60) {
@@ -18714,7 +18768,8 @@
           if (dentro7) { s7Qtd++; s7Fat += val; }
         });
 
-        // ticketMedioGeral = totalPago / cntPago (identico ao card ord-ticket).
+        // ticketMedioGeral = totalPago / cntPago sobre o historico em memoria (metrica do assistente;
+        // os cards de Ticket Medio da tela usam o periodo selecionado, ver escreverTicketPedidos).
         var ticketGeral = cntPago > 0 ? (totalPago / cntPago) : null;
         // ticketMedioMesAtual: metrica DISTINTA (so o mes corrente), mantida por completude.
         var ticketMes = mesQtd > 0 ? (mesFat / mesQtd) : null;
@@ -18724,7 +18779,7 @@
           hoje: { qtd: hojeQtd, faturamento: hojeFat },
           ultimos7: { qtd: s7Qtd, faturamento: s7Fat },
           mesAtual: { qtd: mesQtd, faturamento: mesFat },
-          ticketMedioGeral: ticketGeral,     // paridade com card ord-ticket
+          ticketMedioGeral: ticketGeral,     // historico em memoria
           ticketMedioMesAtual: ticketMes     // metrica distinta (mes corrente)
         };
       }

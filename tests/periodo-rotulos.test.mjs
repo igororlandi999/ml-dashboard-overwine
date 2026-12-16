@@ -134,7 +134,9 @@ describe('janelas proprias explicitas', () => {
   });
 
   test('8. nenhum "no periodo"/rotulo de periodo em metrica historica', () => {
-    assert.match(html, /id="ord-ticket">-<\/div>\s*<div class="kpi-delta neutral">vendas do histórico<\/div>/);
+    // Ticket medio da aba Pedidos: desde 16/12/2026 e a metrica DO PERIODO, a mesma
+    // da Visao Geral (padronizacao pedida na homologacao da Shopee).
+    assert.match(html, /id="ord-ticket">-<\/div>\s*<div class="kpi-delta neutral">no período<\/div>/);
     assert.match(html, /Mais Vendidos<\/div>\s*<div class="card-meta">qtd vendida \(histórico do anúncio\)<\/div>/);
     assert.match(extrairFuncao('renderTopVendasSidebar'), /sold_quantity/);
     assert.match(html, /Vendas Totais<\/div>\s*<div class="kpi-value" id="kpi-sold">-<\/div>\s*<div class="kpi-delta neutral">historico<\/div>/);

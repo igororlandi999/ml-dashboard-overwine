@@ -188,6 +188,9 @@ describe('textos da Shopee', () => {
     assert.match(t, /1 ainda sem repasse/);
     assert.match(t, /comiss\u00e3o R\$\u00a027,98/);
     assert.match(t, /L\u00edquido do per\u00edodo indispon\u00edvel/);
+    // Descontos bancados pela Shopee: exibidos com a limitacao declarada (homologacao 16/12/2026).
+    const comBanc = m.textoFinanceiroShopee({ 'alemmar-shopee': { shopee: { ...f, bancadoPelaShopee: { cupomShopee: 10, descontoShopee: 0, moedas: 0.5, subsidioFrete: 3 } } } });
+    assert.match(comBanc, /Bancado pela Shopee .*R\$\u00a010,50 .*pode diferir do Seller Center, ainda em valida\u00e7\u00e3o/);
     const nunca = m.textoFinanceiroShopee({ 'alemmar-shopee': { shopee: { ...f, repasses: { lido: false } } } });
     assert.match(nunca, /ainda n\u00e3o foram lidos/);
     assert.doesNotMatch(nunca, /160/);
