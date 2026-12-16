@@ -158,6 +158,7 @@ describe('definicao unica: cancelados / todos os pedidos do periodo', () => {
     const d = h.pedidos();
     assert.equal(d['ord-cancel'].textContent, '5');
     assert.equal(d['ord-cancel'].title, '5 cancelados em 100 pedidos do período');
+    assert.equal(d['ord-cancel-sub'].textContent, 'no período');
   });
 
   test('2. 100 pedidos + 0 cancelados → 0,0% (zero valido, diferente de indisponivel)', async () => {
@@ -193,6 +194,10 @@ describe('definicao unica: cancelados / todos os pedidos do periodo', () => {
     const parcial = montar({ parcial: true });
     await parcial.carregar();
     assert.equal(parcial.op(P, 'ml').motivo, 'historico_parcial');
+    // O motivo aparece visivel abaixo do "—" (no celular nao ha tooltip).
+    const dp = parcial.pedidos();
+    assert.equal(dp['ord-cancel'].textContent, '—');
+    assert.match(dp['ord-cancel-sub'].textContent, /parcial/);
     // ML diz 900 cancelados; vieram so os 8 da lista → o mais antigo (03/09) limita a cobertura.
     const curta = montar({ totalProxy: 900 });
     await curta.carregar();

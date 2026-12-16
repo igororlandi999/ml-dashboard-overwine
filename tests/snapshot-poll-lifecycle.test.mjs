@@ -60,7 +60,7 @@ const drenar = () => new Promise(r => setTimeout(r, 0));
 function montarAmbiente({
   sessao = 'tok', hidden = false, versao = 7, lastSyncAt = null,
   idadeCheckSegundos, updatedAt = null, newestDate = null, refreshResposta = null,
-  extraStatus = null,
+  extraStatus = null, pedidos = null,
 } = {}) {
   const chamadas = [];          // toda chamada de rede, em ordem
   const recargas = [];          // toda chamada a loadAll
@@ -114,6 +114,13 @@ function montarAmbiente({
     'let _ultimoPartial = false;',
     'let _pedidosFalha = null;',
     'let SESSION_TOKEN = _sessaoInicial;',
+    // Historico em memoria (null = ainda nao carregado), para a ultima venda valida.
+    'let allOrders = _pedidosIniciais || [];',
+    "let _ordersLoadState = _pedidosIniciais ? 'loaded' : 'idle';",
+    "let ordersPreview = []; let ordersPreviewState = 'idle';",
+    extrairFuncao('contaComoVendaAmazon'),
+    extrairFuncao('contaComoVenda'),
+    extrairFuncao('ultimaVendaValida'),
     extrairFuncao('scheduleSnapshotPoll'),
     extrairFuncao('scheduleIndicadorPedidos'),
     extrairFuncao('pollSnapshot'),
@@ -138,10 +145,10 @@ function montarAmbiente({
 
   const api = new Function(
     '_sessaoInicial', 'document', 'backendFetch', 'loadAll',
-    'setInterval', 'clearInterval', 'console',
+    'setInterval', 'clearInterval', 'console', '_pedidosIniciais',
     fonte
   )(sessao, doc, backendFetch, loadAll, fakeSetInterval, fakeClearInterval,
-    { info: function () { }, warn: function () { }, error: function () { } });
+    { info: function () { }, warn: function () { }, error: function () { } }, pedidos);
 
   /** So os temporizadores do POLL — o indicador tem o seu proprio, de 1s. */
   const pollTimers = () => [...timers.values()].filter(t => t.ms === api.intervalo());
@@ -465,12 +472,13 @@ describe('aba em segundo plano e de volta', () => {
 });
 
 describe('indicador "Pedidos atualizados ha Ns"', () => {
-  test('mostra a idade do CHECK vinda do servidor, e a hora da VENDA (newestDate), nao a da publicacao', async () => {
+  test('mostra a idade do CHECK vinda do servidor, e a hora da ULTIMA VENDA VALIDA, nao a da publicacao', async () => {
     // Venda as 08:43, snapshot publicado as 08:48: a tela tem de dizer 08:43,
     // a mesma hora que a aba Pedidos mostra para o pedido.
     const venda = new Date(); venda.setHours(8, 43, 0, 0);
     const publicacao = new Date(); publicacao.setHours(8, 48, 0, 0);
-    const amb = montarAmbiente({ idadeCheckSegundos: 12, updatedAt: publicacao.toISOString(), newestDate: venda.toISOString() });
+    const amb = montarAmbiente({ idadeCheckSegundos: 12, updatedAt: publicacao.toISOString(), newestDate: venda.toISOString(),
+      pedidos: [{ id: 1, status: 'paid', date_created: venda.toISOString() }] });
     amb.scheduleSnapshotPoll();
     await drenar();
     assert.match(amb.indicador.textContent, /^Pedidos atualizados h\u00e1 12s/);
@@ -479,11 +487,28 @@ describe('indicador "Pedidos atualizados ha Ns"', () => {
     assert.equal(amb.indicador.style.color, '');
   });
 
-  test('sem newestDate (backend antigo) cai para a hora da publicacao, rotulada como registro', async () => {
-    const amb = montarAmbiente({ idadeCheckSegundos: 12, updatedAt: '2026-09-23T17:00:00.000Z' });
+  test('pedido cancelado ou nao pago mais novo NAO atualiza a ultima venda (mesma regra do faturamento)', async () => {
+    const h = (hh, mm) => { const d = new Date(); d.setHours(hh, mm, 0, 0); return d.toISOString(); };
+    const amb = montarAmbiente({ idadeCheckSegundos: 12, newestDate: h(12, 52), pedidos: [
+      { id: 1, status: 'shopee:cancelled', date_created: h(12, 52) },
+      { id: 2, status: 'shopee:unpaid', date_created: h(11, 30) },
+      { id: 3, status: 'cancelled', date_created: h(11, 0) },
+      { id: 4, status: 'amazon:cancelled', date_created: h(10, 0) },
+      { id: 5, status: 'shopee:shipped', date_created: h(1, 39) },
+      { id: 6, status: 'paid', date_created: h(0, 15) },
+    ] });
     amb.scheduleSnapshotPoll();
     await drenar();
-    assert.match(amb.indicador.textContent, /\u00faltima venda registrada \d\d:\d\d$/);
+    assert.match(amb.indicador.textContent, /\u00faltima venda 01:39$/);
+    assert.ok(!amb.indicador.textContent.includes('12:52'), 'o newestDate de um cancelado nao vira ultima venda');
+  });
+
+  test('sem historico em memoria, nao afirma hora de venda (newestDate e de qualquer status)', async () => {
+    const amb = montarAmbiente({ idadeCheckSegundos: 12, newestDate: '2026-09-23T17:00:00.000Z', updatedAt: '2026-09-23T17:05:00.000Z' });
+    amb.scheduleSnapshotPoll();
+    await drenar();
+    assert.match(amb.indicador.textContent, /^Pedidos atualizados h\u00e1 12s$/);
+    assert.ok(!/venda/.test(amb.indicador.textContent));
   });
 
   test('"agora" abaixo de 5s, minutos acima de 60s', async () => {

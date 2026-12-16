@@ -156,7 +156,9 @@ describe('o mesmo pedido recebe a mesma decisao em todas as areas locais', () =>
     assert.equal(numero(d['ord-mes-cnt'].textContent), ESPERADO.pedidos);
     // fmt arredonda para inteiro: 310,51 -> 311
     assert.equal(numero(d['ord-hoje-val'].textContent), Math.round(ESPERADO.faturamento));
-    assert.equal(numero(d['ord-ticket'].textContent), Math.round(ESPERADO.faturamento / ESPERADO.pedidos));
+    // Ticket medio: nao sai mais do calculo local do historico; e o do periodo,
+    // escrito por escreverTicketPedidos com a mesma fonte da Visao Geral.
+    assert.equal(d['ord-ticket'], undefined);
     // FASE A5: o contador de cancelados nao sai mais do calculo local (o snapshot
     // nao garante os cancelados do ML); vem de cancelamentoOperacional.
     assert.equal(d['ord-cancel'], undefined);

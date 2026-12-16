@@ -127,16 +127,19 @@ function montar({ pedidos = PEDIDOS, itens = ITENS, historico = true, metrics = 
     extrairFuncao('metricsDoPeriodo'), extrairFuncao('agregadoCompleto'),
     extrairFuncao('totaisDoPeriodo'),
     extrairFuncao('ticketMedioExibido'),
+    'let _ticketMedioPeriodo = null;', extrairFuncao('fmtTicketMedio'), extrairFuncao('escreverTicketPedidos'),
     'async ' + extrairFuncao('loadPeriodoData'),
     extrairFuncao('calcLiquidoPeriodo'),
     extrairFuncao('liquidoApurado'),
     'const VISITAS_JANELA_API_DIAS = 150;', extrairFuncao('janelaVisitas'),
     extrairFuncao('renderKPIsPeriodo'),
-    'return { async run(from, to) { await loadPeriodoData(from, to); renderKPIsPeriodo(); return { dom: _dom, periodoData, totais: periodoTotais }; }, totaisDoPeriodo, ticketMedioExibido };',
+    'return { async run(from, to) { await loadPeriodoData(from, to); renderKPIsPeriodo(); return { dom: _dom, periodoData, totais: periodoTotais }; }, totaisDoPeriodo, ticketMedioExibido, ticketPeriodo: () => _ticketMedioPeriodo };',
   ].join('\n');
   return new Function('_pedidos', '_itens', '_hist', '_metrics0', fonte)(pedidos, itens, historico, metrics);
 }
 
+/** "R$ 110,50" -> 11050 (ticket medio exibido com centavos). */
+const centavos = s => Number(String(s).replace(/[^\d-]/g, ''));
 /** "R$ 1.234" -> 1234 (fmt da Home arredonda para inteiro). */
 const reais = s => Number(String(s).replace(/[^\d-]/g, ''));
 const inteiro = s => Number(String(s).replace(/\./g, ''));
@@ -183,7 +186,9 @@ describe('Home com historico em memoria', () => {
     assert.equal(fat, Math.round(ESPERADO.faturamento));           // 521
     assert.equal(ped, ESPERADO.pedidos);                            // 5 (antes: 4, o pausado sumia)
     assert.equal(inteiro(d['kpi-unidades'].textContent), ESPERADO.unidades); // 9 (antes: 4, so o 1o item)
-    assert.equal(reais(d['kpi-ticket'].textContent), Math.round(ESPERADO.faturamento / ESPERADO.pedidos)); // 104 (antes: 110)
+    assert.equal(centavos(d['kpi-ticket'].textContent), Math.round(ESPERADO.faturamento / ESPERADO.pedidos * 100)); // com centavos
+    // Ticket da aba Pedidos: o MESMO texto, da mesma fonte (padronizacao de 16/12/2026).
+    assert.equal(d['ord-ticket'].textContent, d['kpi-ticket'].textContent);
     assert.equal(d['kpi-unidades'].title, '');
   });
 
@@ -289,7 +294,7 @@ describe('Home sem historico + backend NOVO (FASE A2c: periodo.pedidos/unidades)
     assert.equal(fat, Math.round(ESPERADO.faturamento));
     assert.equal(inteiro(d['kpi-transacoes'].textContent), 5);
     assert.equal(inteiro(d['kpi-unidades'].textContent), 9);
-    assert.equal(reais(d['kpi-ticket'].textContent), Math.round(ESPERADO.faturamento / 5));
+    assert.equal(centavos(d['kpi-ticket'].textContent), Math.round(ESPERADO.faturamento / 5 * 100));
     for (const id of ['kpi-transacoes', 'kpi-unidades', 'kpi-ticket']) assert.equal(d[id].title, '', id);
   });
 
@@ -324,7 +329,7 @@ describe('Home sem historico + backend NOVO (FASE A2c: periodo.pedidos/unidades)
     assert.equal(r.dom['kpi-transacoes'].textContent, '0');
     assert.equal(r.dom['kpi-unidades'].textContent, '0');
     // Ticket com zero pedidos: comportamento seguro de sempre (ticketMedioExibido -> 0), sem divisao por zero.
-    assert.equal(reais(r.dom['kpi-ticket'].textContent), 0);
+    assert.equal(centavos(r.dom['kpi-ticket'].textContent), 0);
   });
 
   test('apenas um dos dois campos presente: contrato parcial nao e aceito — os tres KPIs indisponiveis', async () => {
@@ -360,7 +365,7 @@ describe('Home sem historico + backend NOVO (FASE A2c: periodo.pedidos/unidades)
     assert.equal(r.totais.fonte, 'agregado');
     assert.deepEqual([r.totais.pedidos, r.totais.unidades], [123, 456]);
     assert.equal(reais(r.dom['kpi-faturamento'].textContent), 12300);
-    assert.equal(reais(r.dom['kpi-ticket'].textContent), 100);
+    assert.equal(centavos(r.dom['kpi-ticket'].textContent), 10000);
   });
 
   test('com historico e backend ANTIGO (sem pedidos/unidades), o bloco inteiro fica local', async () => {
