@@ -9285,6 +9285,10 @@
       const el = document.getElementById('chart-receita-produto');
       document.getElementById('receita-meta').textContent = gdrGet().label;
       if (typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao()) return renderReceitaProdutoShopee(el);
+      // Selecao mista: o ranking e do catalogo (ML/Amazon); a Shopee nao entra.
+      if (typeof selecaoTemShopee === 'function' && selecaoTemShopee()) {
+        document.getElementById('receita-meta').textContent = gdrGet().label + ' \u00b7 sem a Shopee (escolha s\u00f3 a Shopee no seletor para ver a receita dela por produto)';
+      }
 
       const dados = [...periodoData]
         .filter(d => d.receita > 0)

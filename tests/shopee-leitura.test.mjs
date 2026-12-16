@@ -136,6 +136,26 @@ describe('canal Shopee na seleção', () => {
   });
 });
 
+describe('receita por produto na seleção mista', () => {
+  test('avisa que a Shopee não está contemplada; só Shopee e só ML não recebem o aviso', () => {
+    const rodar = (temShp, soShp) => {
+      const els = { 'receita-meta': { textContent: '' }, 'chart-receita-produto': { innerHTML: '' } };
+      new Function('els', 'temShp', 'soShp', [
+        'const document = { getElementById: id => els[id] };',
+        "function gdrGet() { return { label: 'Dezembro 2026', from: '2026-12-01', toEfetivo: '2026-12-31' }; }",
+        'function soShopeeNaSelecao() { return soShp; }', 'function selecaoTemShopee() { return temShp; }',
+        "function renderReceitaProdutoShopee(el) { el.innerHTML = 'shopee'; }",
+        'const periodoData = [];',
+        'try {', extrairFuncao('renderChartReceitaProduto'), 'renderChartReceitaProduto(); } catch (e) { /* o resto do grafico nao importa aqui */ }',
+      ].join('\n'))(els, temShp, soShp);
+      return els['receita-meta'].textContent;
+    };
+    assert.match(rodar(true, false), /sem a Shopee/);
+    assert.doesNotMatch(rodar(false, false), /Shopee/);
+    assert.doesNotMatch(rodar(true, true), /sem a Shopee/);
+  });
+});
+
 describe('distribuição de anúncios sem catálogo', () => {
   test('catálogo vazio não vira "1 anúncios"', () => {
     const el = { innerHTML: '' };
