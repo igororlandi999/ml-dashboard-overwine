@@ -10474,6 +10474,12 @@
 
       const el = document.getElementById(id);
       if (!el) return;
+      // Sem anuncios nao e "1 anuncio": a Shopee nao tem catalogo integrado.
+      if (!allItems.length) {
+        const soShp = typeof soShopeeNaSelecao === 'function' && soShopeeNaSelecao();
+        el.innerHTML = '<div class="empty-state"><p>' + (soShp ? 'Cat\u00e1logo da Shopee n\u00e3o integrado' : 'Sem an\u00fancios') + '</p></div>';
+        return;
+      }
 
       // IDs unicos por instancia
       const cvId = 'cv-pizza-' + id;

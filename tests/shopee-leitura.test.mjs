@@ -136,6 +136,21 @@ describe('canal Shopee na seleção', () => {
   });
 });
 
+describe('distribuição de anúncios sem catálogo', () => {
+  test('catálogo vazio não vira "1 anúncios"', () => {
+    const el = { innerHTML: '' };
+    const rodar = (itens, soShp) => new Function('allItems', 'soShp', 'el', [
+      'const document = { getElementById: () => el };',
+      'function soShopeeNaSelecao() { return soShp; }',
+      extrairFuncao('renderStatusChart'), "renderStatusChart('x');",
+    ].join('\n'))(itens, soShp, el);
+    rodar([], true);
+    assert.match(el.innerHTML, /Cat\u00e1logo da Shopee n\u00e3o integrado/);
+    rodar([], false);
+    assert.match(el.innerHTML, /Sem an\u00fancios/);
+  });
+});
+
 describe('textos da Shopee', () => {
   const f = {
     pedidos: { vendas: 3, escrowFinal: 1, escrowProvisorio: 1, semEscrow: 1 },
