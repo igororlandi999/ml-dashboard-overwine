@@ -9940,13 +9940,17 @@
         }
         const c = f.custos || {};
         const taxas = (c.comissao || 0) + (c.taxaServico || 0) + (c.taxaTransacao || 0);
-        t += ' Nas vendas com repasse: comiss\u00e3o ' + fmt(c.comissao) + ', taxa de servi\u00e7o ' + fmt(c.taxaServico) + ', taxa de transa\u00e7\u00e3o ' + fmt(c.taxaTransacao) + ' (total ' + fmt(taxas) + ')';
-        if (c.comissaoAfiliados) t += ', afiliados ' + fmt(c.comissaoAfiliados);
-        if (c.cupomVendedor) t += ', cupons do vendedor ' + fmt(c.cupomVendedor);
-        if (c.freteVendedor) t += ', frete pago pelo vendedor ' + fmt(c.freteVendedor);
-        if (c.reembolsoDevolucao) t += ', reembolsos ' + fmt(c.reembolsoDevolucao);
-        if (c.ajustes) t += ', ajustes ' + fmt(c.ajustes);
-        t += '.';
+        // Sem nenhuma venda com repasse consultado, comissao e taxas sao desconhecidas, nao zero.
+        if (!((p.escrowFinal || 0) + (p.escrowProvisorio || 0))) t += ' Comiss\u00e3o e taxas ainda n\u00e3o informadas pela Shopee (aparecem depois do envio do pedido).';
+        else {
+          t += ' Nas vendas com repasse: comiss\u00e3o ' + fmt(c.comissao) + ', taxa de servi\u00e7o ' + fmt(c.taxaServico) + ', taxa de transa\u00e7\u00e3o ' + fmt(c.taxaTransacao) + ' (total ' + fmt(taxas) + ')';
+          if (c.comissaoAfiliados) t += ', afiliados ' + fmt(c.comissaoAfiliados);
+          if (c.cupomVendedor) t += ', cupons do vendedor ' + fmt(c.cupomVendedor);
+          if (c.freteVendedor) t += ', frete pago pelo vendedor ' + fmt(c.freteVendedor);
+          if (c.reembolsoDevolucao) t += ', reembolsos ' + fmt(c.reembolsoDevolucao);
+          if (c.ajustes) t += ', ajustes ' + fmt(c.ajustes);
+          t += '.';
+        }
         if (f.devolucoes && f.devolucoes.pedidos) t += ' ' + f.devolucoes.pedidos + ' venda(s) com devolu\u00e7\u00e3o ou reembolso.';
         const b = f.bancadoPelaShopee || {};
         const banc = (b.cupomShopee || 0) + (b.descontoShopee || 0) + (b.moedas || 0);

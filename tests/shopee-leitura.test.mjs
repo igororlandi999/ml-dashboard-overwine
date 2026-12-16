@@ -158,6 +158,17 @@ describe('textos da Shopee', () => {
     assert.doesNotMatch(nunca, /160/);
     assert.equal(m.textoFinanceiroShopee({ 'overwine-ml': { metodo: 'estimado_taxas_da_conta' } }), '');
   });
+  test('sem nenhuma venda com repasse consultado, tarifas aparecem como não informadas, nunca como zero', () => {
+    // Situação real do sandbox (16/12): 4 vendas a enviar, todas a receber, nenhuma com escrow.
+    const m = montar(CONTAS, ['alemmar-shopee']);
+    const semEscrow = { ...f, pedidos: { vendas: 4, escrowFinal: 0, escrowProvisorio: 0, semEscrow: 4 },
+      custos: { comissao: 0, taxaServico: 0, taxaTransacao: 0 },
+      repasses: { lido: true, vendasLiberadas: 0, vendasPendentes: 4, vendasSemInformacao: 0, liquidoConfirmado: 0, brutoConfirmado: 0, liquidoAReceber: 950, pendentesSemValor: 0 } };
+    const t = m.textoFinanceiroShopee({ 'alemmar-shopee': { shopee: semEscrow } });
+    assert.match(t, /Comiss\u00e3o e taxas ainda n\u00e3o informadas/);
+    assert.doesNotMatch(t, /comiss\u00e3o R\$/);
+    assert.match(t, /4 a receber \(R\$\u00a0950,00/);
+  });
   test('saúde: autorização perdida vira alerta', () => {
     const m = montar(CONTAS, ['alemmar-shopee']);
     const ok = m.textoAtualizacaoShopee({ autorizada: true, reautorizacaoNecessaria: false, pedidosLidosAte: '2026-12-10T15:00:00Z', ultimoPasso: { ok: true } });
